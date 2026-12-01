@@ -26,7 +26,8 @@ app.add_middleware(
         "https://my.kmcho.co.in",
         "https://kmcho-web.vercel.app",
         "https://chef.kmcho.co.in",
-        "https://v2.kmcho.co.in",           # v2 customer app (kmcho-web-v2)
+        "https://beta.kmcho.co.in",         # v2 customer app (kmcho-web-v2) until it replaces my.kmcho.co.in
+        "https://v2.kmcho.co.in",
         "https://kmcho-web-v2.vercel.app",
     ],
     allow_credentials=True,
