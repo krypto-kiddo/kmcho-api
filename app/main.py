@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
-from app.routers import users, orders, ledger, auth, profile, invoice, subscriptions, v2_schedule, v2_billing, v2_auth, v2_otp, v2_me, v2_wallet
+from app.routers import users, orders, ledger, auth, profile, invoice, subscriptions, v2_schedule, v2_billing, v2_auth, v2_otp, v2_me, v2_wallet, v2_pause
 
 
 
@@ -47,6 +47,7 @@ app.include_router(v2_auth.router)
 app.include_router(v2_otp.router)
 app.include_router(v2_me.router)
 app.include_router(v2_wallet.router)
+app.include_router(v2_pause.router)
 
 @app.get("/")
 async def root():

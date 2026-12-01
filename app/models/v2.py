@@ -178,3 +178,26 @@ class PaymentReceived(Base):
     ledger_id: Mapped[Optional[int]] = mapped_column(ForeignKey("ledger.id"), nullable=True)
     posted_at: Mapped[Optional[DateTime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PauseRequest(Base):
+    """A customer's "pause this day" / "undo pause" from the app, on its way to the sheet.
+
+    pending -> applied (Apps Script wrote PAUSE, or the original dish back, into the cell)
+            -> rejected (the cell had changed; note says why)
+            -> cancelled (the customer undid it before the sheet picked it up)
+            -> expired (not picked up before the day's cutoff)
+    The sheet stays the source of truth: billing follows the cell after the next sync.
+    """
+    __tablename__ = "pause_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    dog_id: Mapped[int] = mapped_column(ForeignKey("dogs.id"), nullable=False)
+    delivery_date: Mapped[Date] = mapped_column(Date, nullable=False)
+    action: Mapped[str] = mapped_column(String(8), nullable=False)        # pause | resume
+    status: Mapped[str] = mapped_column(String(12), nullable=False, default="pending", index=True)
+    original_value: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # pause: the dish it replaced
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    applied_at: Mapped[Optional[DateTime]] = mapped_column(DateTime(timezone=True), nullable=True)
