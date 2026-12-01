@@ -26,6 +26,7 @@ from app.models.ledger import Ledger
 from app.models.user import User
 from app.models.v2 import Delivery, Dog, OpeningBalance
 from app.v2_billing import IST, month_of, today_ist
+from app.v2_topay import to_pay
 
 router = APIRouter(tags=["v2 me"])
 
@@ -134,6 +135,7 @@ async def wallet(month: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}$"),
         "opening": money(opening),
         "closing": money(closing),
         "balance": money(Decimal(user.current_balance)),
+        "to_pay": await to_pay(db, user, today) if month == this_month else None,
         "totals": {"meals": meals, "charged": money(charged), "paused": paused, "kept_as_credit": money(kept),
                    "paid": money(paid), "other": money(other)},
         "days": [{"date": k, "items": v} for k, v in sorted(days.items(), reverse=True)],
