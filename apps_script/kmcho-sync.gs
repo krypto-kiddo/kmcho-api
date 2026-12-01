@@ -21,6 +21,10 @@
  *      and make "Amount due (₹)" =Monthly amount + Previous dues, for the reminders.
  *   4c. Received tab: WhatsApp number | Date | Amount | Mode | Reference, one row per
  *      payment received. Posted to customers' balances by an admin (POST /v2/admin/opening).
+ *   4d. Pauses from the app: installSyncTrigger() also runs applyAppPauses() every 5 minutes.
+ *      It writes PAUSE (or the dish back, for Undo) into the month tab, highlights the cell,
+ *      logs to a "Pauses" tab and emails the kitchen (Script property PAUSE_EMAIL, else
+ *      ALERT_EMAIL, else the script owner).
  *   5. Optional: Script property MONITOR_NUMBERS = comma-separated internal/test
  *      numbers (e.g. "9876543210, 9123456789"). Those rows are never synced or billed.
  *
@@ -30,6 +34,10 @@
 const SYNC = {
   url: 'https://api.kmcho.co.in/v2/schedule/sync',
   billingUrl: 'https://api.kmcho.co.in/v2/billing/run',
+  pausePendingUrl: 'https://api.kmcho.co.in/v2/schedule/pauses/pending',
+  pauseAckUrl: 'https://api.kmcho.co.in/v2/schedule/pauses/ack',
+  pausesTab: 'Pauses',
+  pauseColour: '#FFE9A8',   // cells changed from the app
   billingHour: 21,       // IST; bills today's deliveries once the day's deliveries are done
   paymentsTab: 'Payments',
   receivedTab: 'Received',
@@ -326,12 +334,97 @@ function writeSyncLog_(tab, code, stats, issues) {
   if (extra > 0) sh.deleteRows(2, extra);
 }
 
-/** Run once. Replaces any previous sync/billing triggers (leaves the sender's alone). */
+/** Run once. Replaces any previous sync/billing/pause triggers (leaves the sender's alone). */
 function installSyncTrigger() {
   ScriptApp.getProjectTriggers()
-    .filter(t => ['pushCurrentMonth', 'runNightlyBilling'].indexOf(t.getHandlerFunction()) >= 0)
+    .filter(t => ['pushCurrentMonth', 'runNightlyBilling', 'applyAppPauses'].indexOf(t.getHandlerFunction()) >= 0)
     .forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('pushCurrentMonth').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('applyAppPauses').timeBased().everyMinutes(5).create();
   ScriptApp.newTrigger('runNightlyBilling')
     .timeBased().everyDays(1).atHour(SYNC.billingHour).nearMinute(0).inTimezone(SYNC.tz).create();
+}
+
+/* ------------------------------------------------------------------ */
+/* Pauses from the app                                                 */
+/* ------------------------------------------------------------------ */
+
+/** Every 5 minutes: write customers' "Pause this day" / "Undo" into the month tab. Safe to run by hand. */
+function applyAppPauses() {
+  withLock_(() => {
+    const res = post_({}, SYNC.pausePendingUrl);
+    if (res.code !== 200) { writeSyncLog_('Pauses', res.code, res.text.slice(0, 2000), ''); return; }
+    const reqs = res.json.requests || [];
+    if (!reqs.length) return;
+
+    const ss = SpreadsheetApp.getActive();
+    const keywords = {};
+    readKeywords_(ss).forEach(k => keywords[k.keyword.toUpperCase()] = true);
+    const results = [], lines = [];
+    reqs.forEach(r => {
+      const out = applyOnePause_(ss, r, keywords);
+      results.push({ id: r.id, result: out.ok ? 'applied' : 'rejected', note: out.note || '' });
+      const what = r.action === 'pause' ? 'paused' : 'un-paused';
+      const day = Utilities.formatDate(new Date(r.date + 'T12:00:00+05:30'), SYNC.tz, 'EEE d MMM');
+      lines.push((out.ok ? '✓ ' : '✗ NOT DONE: ') + r.owner + ' ' + what + ' ' + r.dog + ' on ' + day +
+        (r.action === 'pause' ? ' (was: ' + (r.original_value || '?') + ')' : ' (back to: ' + r.original_value + ')') +
+        (out.ok ? '' : ' — ' + out.note));
+      logPause_(ss, r, out);
+    });
+
+    const ack = post_({ results: results }, SYNC.pauseAckUrl);
+    if (ack.code !== 200) writeSyncLog_('Pauses', ack.code, 'ack failed: ' + ack.text.slice(0, 500), '');
+    if (results.some(x => x.result === 'applied')) pushCurrentMonth_();   // billing and the app see it now
+
+    const props = PropertiesService.getScriptProperties();
+    const to = props.getProperty('PAUSE_EMAIL') || props.getProperty('ALERT_EMAIL') || Session.getEffectiveUser().getEmail();
+    if (to) MailApp.sendEmail(to, '[KMCho] ' + lines.length + ' change(s) from the app', lines.join('\n') +
+      '\n\nThe month tab is already updated (changed cells are highlighted). Details: "' + SYNC.pausesTab + '" tab.');
+  });
+}
+
+// Finds owner row (number + dog) and the date column in that month's tab, then writes the cell.
+function applyOnePause_(ss, r, keywords) {
+  const day = new Date(r.date + 'T12:00:00+05:30');
+  const tab = Utilities.formatDate(day, SYNC.tz, 'MMM yyyy');
+  const sh = ss.getSheetByName(tab);
+  if (!sh) return { ok: false, note: 'no "' + tab + '" tab' };
+  const lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+  const header = sh.getRange(SYNC.headerRow, 1, 1, lastCol).getValues()[0];
+  const col = header.findIndex((h, i) => i >= SYNC.firstDateCol - 1 && h instanceof Date &&
+    Utilities.formatDate(h, SYNC.tz, 'yyyy-MM-dd') === r.date);
+  if (col < 0) return { ok: false, note: 'date ' + r.date + ' not found in "' + tab + '"' };
+  const rows = sh.getRange(SYNC.firstDataRow, 1, lastRow - SYNC.firstDataRow + 1, SYNC.cols.phone).getDisplayValues();
+  const dogKey = String(r.dog).trim().toLowerCase();
+  const idx = rows.findIndex(x => normalisePhone_(x[SYNC.cols.phone - 1]) === r.phone &&
+    String(x[SYNC.cols.dog - 1]).trim().toLowerCase() === dogKey);
+  if (idx < 0) return { ok: false, note: 'row for ' + r.owner + ' / ' + r.dog + ' not found in "' + tab + '"' };
+  const cell = sh.getRange(SYNC.firstDataRow + idx, col + 1);
+  if (cell.getFormula()) return { ok: false, note: 'cell ' + cell.getA1Notation() + ' has a formula; change it by hand' };
+  const now = String(cell.getDisplayValue()).trim();
+  const stamp = Utilities.formatDate(new Date(), SYNC.tz, 'd MMM, h:mm a');
+
+  if (r.action === 'pause') {
+    if (!now) return { ok: false, note: 'no meal in ' + cell.getA1Notation() + ' any more' };
+    if (keywords[now.toUpperCase()]) return { ok: false, note: cell.getA1Notation() + ' already says ' + now };
+    cell.setValue('PAUSE').setBackground(SYNC.pauseColour)
+      .setNote('Paused in the app by ' + r.owner + ', ' + stamp + '. Was: ' + now);
+    return { ok: true, cell: cell.getA1Notation(), was: now };
+  }
+  if (now.toUpperCase() !== 'PAUSE') return { ok: false, note: cell.getA1Notation() + ' says "' + now + '", not PAUSE' };
+  cell.setValue(r.original_value).setBackground(null)
+    .setNote('Un-paused in the app by ' + r.owner + ', ' + stamp + '.');
+  return { ok: true, cell: cell.getA1Notation(), was: now };
+}
+
+function logPause_(ss, r, out) {
+  let sh = ss.getSheetByName(SYNC.pausesTab);
+  if (!sh) {
+    sh = ss.insertSheet(SYNC.pausesTab);
+    sh.appendRow(['Time', 'Owner', 'Dog', 'Day', 'Change', 'Result', 'Cell', 'Was / back to', 'Asked at']);
+    sh.setFrozenRows(1);
+  }
+  sh.appendRow([new Date(), r.owner, r.dog, r.date, r.action === 'pause' ? 'Pause' : 'Undo pause',
+    out.ok ? 'Done' : 'Not done: ' + out.note, out.cell || '', r.action === 'pause' ? (out.was || r.original_value) : r.original_value,
+    r.requested_at || '']);
 }
