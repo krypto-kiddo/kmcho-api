@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     WA_GRAPH_VERSION: str = "v23.0"
     OTP_TEMPLATE: str = "kmcho_login_otp"
     OTP_DAILY_CAP: int = 150   # all numbers together, per IST day
+    PAYMENT_DUE_DAY: int = 5   # the month's plan is due by this day (shown to customers)
 
     class Config:
         env_file = ".env"

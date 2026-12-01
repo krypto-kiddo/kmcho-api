@@ -24,6 +24,7 @@ from app.database import get_db
 from app.models.user import User
 from app.models.v2 import Delivery, Dog, MonthlyAmount
 import app.v2_billing as B
+from app.v2_topay import to_pay
 
 log = logging.getLogger("kmcho.viewas")
 router = APIRouter(tags=["v2 me"])
@@ -127,6 +128,7 @@ async def my_summary(user: User = Depends(get_current_user), db: AsyncSession = 
         "money": money_live,
         "balance": money(balance) if money_live else None,
         "covers_until": covers_until,
+        "to_pay": await to_pay(db, user, today) if money_live else None,
         "meals_today": meals_today,
         "month": {"month": month, "delivered": delivered, "planned": planned, "paused_days": paused,
                   "kitchen_holidays": holidays, "credited": money(credited) if money_live else None},
