@@ -10,6 +10,7 @@ For each customer (or the user_ids given), in one transaction:
    is kept on opening_balances.old_balance. After this the sheet's dues are ignored.
 2. Payments received (Received tab) not yet posted -> ledger credits, dated the day paid.
    Only payments from this month on: older ones belong inside "Previous dues".
+   After the opening, the hourly sync posts new payments by itself (post_received).
 3. This month's unbilled meal/pause days before today are billed, oldest first, with the
    normal rules (app/v2_billing.py, bill_dog_slots: batched per dog, so it stays fast over
    Railway -> Supabase). Today and later are left for nightly billing.
@@ -33,6 +34,39 @@ ZERO = Decimal("0.00")
 
 def money(x) -> float:
     return float(Decimal(x).quantize(Decimal("0.01")))
+
+
+def month_start_of(month: str) -> Date:
+    y, m = map(int, month.split("-"))
+    return Date(y, m, 1)
+
+
+async def post_received(db: AsyncSession, u: User, since: Date, now: datetime) -> tuple[list[dict], list[dict]]:
+    """Post this customer's unposted Received rows to the ledger, dated the day paid.
+
+    Only payments from `since` (the customer's first v2 month) on: older ones belong inside
+    "Previous dues". Used by the opening run and, once the opening is applied, by every sync.
+    The caller holds a row lock on `u`.
+    """
+    posted, problems = [], []
+    for pr in (await db.execute(select(PaymentReceived).where(
+            PaymentReceived.user_id == u.id, PaymentReceived.posted_at.is_(None))
+            .order_by(PaymentReceived.paid_on, PaymentReceived.id).with_for_update())).scalars():
+        if pr.paid_on < since:
+            problems.append({"what": "payment_before_this_month", "date": pr.paid_on.isoformat(),
+                             "amount": money(pr.amount), "row": pr.source_row,
+                             "fix": "count it inside Previous dues and remove it from Received"})
+            continue
+        entry = Ledger(user_id=u.id, type="credit", amount=Decimal(pr.amount), status="completed",
+                       mode_of_payment=pr.mode, transaction_id=pr.reference,
+                       description="Payment received",
+                       created_at=datetime.combine(pr.paid_on, time(12, 0), IST))
+        db.add(entry)
+        await db.flush()
+        u.current_balance = Decimal(u.current_balance) + Decimal(pr.amount)
+        pr.ledger_id, pr.posted_at = entry.id, now
+        posted.append({"date": pr.paid_on.isoformat(), "amount": money(pr.amount), "mode": pr.mode, "row": pr.source_row})
+    return posted, problems
 
 
 async def run_opening(db: AsyncSession, admin_id: int, user_ids: Optional[list[int]] = None) -> dict:
@@ -89,24 +123,7 @@ async def run_opening(db: AsyncSession, admin_id: int, user_ids: Optional[list[i
                               "opening_balance": money(target), "ledger_change": money(change)}
 
         # 2. payments received
-        received, problems = [], []
-        for pr in (await db.execute(select(PaymentReceived).where(
-                PaymentReceived.user_id == u.id, PaymentReceived.posted_at.is_(None))
-                .order_by(PaymentReceived.paid_on, PaymentReceived.id))).scalars():
-            if pr.paid_on < first:
-                problems.append({"what": "payment_before_this_month", "date": pr.paid_on.isoformat(),
-                                 "amount": money(pr.amount),
-                                 "fix": "count it inside Previous dues and remove it from Received"})
-                continue
-            entry = Ledger(user_id=u.id, type="credit", amount=Decimal(pr.amount), status="completed",
-                           mode_of_payment=pr.mode, transaction_id=pr.reference,
-                           description="Payment received",
-                           created_at=datetime.combine(pr.paid_on, time(12, 0), IST))
-            db.add(entry)
-            await db.flush()
-            u.current_balance = Decimal(u.current_balance) + Decimal(pr.amount)
-            pr.ledger_id, pr.posted_at = entry.id, now
-            received.append({"date": pr.paid_on.isoformat(), "amount": money(pr.amount), "mode": pr.mode})
+        received, problems = await post_received(db, u, month_start_of(o.month), now)
         row["received"] = received
 
         # 3. this month's days before today
