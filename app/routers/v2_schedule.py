@@ -441,6 +441,7 @@ async def sync_schedule(request: Request, db: AsyncSession = Depends(get_db)):
             await apply_dues(db, p, user_by_phone, issues, stats, admin_phones)
     if p.received is not None and p.month == today_ist().strftime("%Y-%m"):
         await apply_received(db, p.received, user_by_phone, issues, stats, admin_phones)
+        await post_live_payments(db, issues, stats)
 
     stats["rows_matched"] = len(matched)
     stats["rows_unmatched"] = len({x["row"] for x in issues
@@ -624,6 +625,8 @@ async def apply_received(db, received, user_by_phone, issues, stats, admin_phone
     have = {x.sheet_key: x for x in (await db.execute(select(PaymentReceived))).scalars()}
     for key, (r, uid, paid_on) in wanted.items():
         if key in have:
+            if have[key].source_row != r.row:
+                have[key].source_row = r.row  # rows move when the kitchen sorts or inserts
             continue
         db.add(PaymentReceived(user_id=uid, paid_on=paid_on, amount=Decimal(str(r.amount)),
                                mode=" ".join(r.mode.split()) or None,
@@ -641,6 +644,27 @@ async def apply_received(db, received, user_by_phone, issues, stats, admin_phone
             issues.append({"tab": "Received", "row": x.source_row or 0, "owner": "", "dog": "",
                            "issue": "received_posted_row_missing", "level": "problem",
                            "amount": float(x.amount), "date": x.paid_on.isoformat()})
+
+
+async def post_live_payments(db, issues, stats) -> None:
+    """New Received rows reach the balance by themselves once a customer's money is live in v2
+    (opening applied). Customers not live yet get theirs when the opening is applied."""
+    from app.v2_opening import month_start_of, post_received  # avoid an import cycle
+    now = datetime.now(timezone.utc)
+    pending_users = select(PaymentReceived.user_id).where(PaymentReceived.posted_at.is_(None))
+    rows = (await db.execute(
+        select(User, OpeningBalance).join(OpeningBalance, OpeningBalance.user_id == User.id)
+        .where(OpeningBalance.applied_at.is_not(None), User.id.in_(pending_users))
+        .order_by(User.id).with_for_update(of=User))).all()
+    for u, o in rows:
+        posted, problems = await post_received(db, u, month_start_of(o.month), now)
+        for x in posted:
+            issues.append({"tab": "Received", "row": x["row"] or 0, "owner": u.name, "dog": "", "issue": "payment_posted",
+                           "level": "info", "amount": x["amount"], "date": x["date"]})
+            stats["payments_posted"] += 1
+        for x in problems:
+            issues.append({"tab": "Received", "row": x["row"] or 0, "owner": u.name, "dog": "", "issue": "payment_before_start",
+                           "level": "problem", "amount": x["amount"], "date": x["date"]})
 
 
 # ---------- app read ----------

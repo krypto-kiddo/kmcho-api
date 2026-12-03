@@ -20,7 +20,8 @@
  *                         like =8000+8000 is fine. Per number: put it on one row only.
  *      and make "Amount due (₹)" =Monthly amount + Previous dues, for the reminders.
  *   4c. Received tab: WhatsApp number | Date | Amount | Mode | Reference, one row per
- *      payment received. Posted to customers' balances by an admin (POST /v2/admin/opening).
+ *      payment received. Reaches the customer's balance with the next hourly sync once their
+ *      money is live in v2 (before that, when an admin applies their opening).
  *   4d. Pauses from the app: installSyncTrigger() also runs applyAppPauses() every 5 minutes.
  *      It writes PAUSE (or the dish back, for Undo) into the month tab, highlights the cell,
  *      logs to a "Pauses" tab and emails the kitchen (Script property PAUSE_EMAIL, else
